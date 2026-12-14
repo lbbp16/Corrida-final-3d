@@ -1,0 +1,656 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Corrida 3D Multiplayer</title>
+<meta name="claude:search" content="Corrida 3D multiplayer por sala com código. Crie uma sala ou entre com o código de um amigo, veja os carros dos outros na pista em tempo real, dispute três voltas e compare a classificação. Funciona no celular e no teclado.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#9db4c8;font-family:system-ui,-apple-system,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;display:block}
+#hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:flex-start;padding:calc(env(safe-area-inset-top,0px) + 12px) 16px 0;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.6);pointer-events:none}
+#speed{font-size:36px;font-weight:800;line-height:1}
+#speed small{font-size:14px;font-weight:600;opacity:.85}
+#info{text-align:right;font-size:15px;line-height:1.5;font-variant-numeric:tabular-nums}
+#info b{font-size:20px}
+#pads{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-between;gap:10px;padding:10px 12px calc(env(safe-area-inset-bottom,0px) + 12px)}
+.grp{display:flex;gap:10px}
+.pad{height:74px;min-width:74px;border:0;border-radius:16px;background:rgba(15,25,40,.5);color:#fff;font-size:26px;font-weight:700;backdrop-filter:blur(4px)}
+.pad.wide{min-width:110px}
+.pad.on{background:rgba(255,255,255,.35)}
+.pad:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#over{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(12,22,36,.82);color:#fff;text-align:center;padding:20px;box-sizing:border-box}
+#over h1{margin:0;font-size:32px}
+#over p{margin:0;font-size:16px;opacity:.92;max-width:340px;line-height:1.45}
+#lobby{display:flex;flex-direction:column;gap:10px;width:min(100%,300px)}
+#code{font-size:26px;letter-spacing:6px;text-align:center;text-transform:uppercase;padding:12px;border-radius:12px;border:0;background:#fff;color:#111}
+.btn{font-size:18px;font-weight:700;background:#ffb627;color:#1a1405;border:0;border-radius:14px;padding:14px 20px}
+.btn.alt{background:rgba(255,255,255,.18);color:#fff}
+#res{font-size:16px;line-height:1.7;font-variant-numeric:tabular-nums;min-width:240px;text-align:left}
+#err{color:#ffb4a8;font-size:14px;min-height:18px}
+.hide{display:none!important}
+#mini{position:fixed;left:12px;top:calc(env(safe-area-inset-top,0px) + 84px);width:120px;height:120px;border-radius:12px;background:rgba(10,20,35,.45);pointer-events:none}
+</style>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#0f1c2b">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Corrida 3D">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png" type="image/png">
+</head>
+<body>
+<canvas id="mini" width="240" height="240"></canvas>
+<div id="hud">
+  <div id="speed">0 <small>km/h</small></div>
+  <div id="info">Sala <b id="room">----</b><br>Posição <b id="pos">-/-</b><br>Volta <b id="lap">1</b>/3<br>Tempo <span id="time">0:00.00</span></div>
+</div>
+<div id="pads">
+  <div class="grp">
+    <button class="pad" id="L" aria-label="Virar à esquerda">‹</button>
+    <button class="pad" id="R" aria-label="Virar à direita">›</button>
+  </div>
+  <div class="grp">
+    <button class="pad wide" id="B" aria-label="Freio">Freio</button>
+    <button class="pad wide" id="G" aria-label="Acelerar">Acelerar</button>
+  </div>
+</div>
+<div id="over">
+  <h1 id="t">Corrida Multiplayer</h1>
+  <p id="m">Crie uma sala e mande o código para os amigos, ou digite o código de uma sala existente.</p>
+  <div id="lobby">
+    <input id="code" maxlength="4" placeholder="CÓDIGO" autocomplete="off" aria-label="Código da sala">
+    <button class="btn" id="join">Entrar na sala</button>
+    <button class="btn alt" id="create">Criar sala nova</button>
+    <div id="err"></div>
+  </div>
+  <button class="btn hide" id="go">Largar</button>
+  <div id="res"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+var T=THREE,N=1200,W=12,KERB=1.1,GRASS=22,AY=16,LAPS=3;
+var CHARS='ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+var renderer=new T.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap;
+document.body.insertBefore(renderer.domElement,document.body.firstChild);
+var SKY=0x9db4c8,scene=new T.Scene();
+scene.background=new T.Color(SKY);scene.fog=new T.Fog(0xc9e6f5,260,900);
+var cam=new T.PerspectiveCamera(60,1,0.1,1100);
+function resize(){renderer.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.fov=cam.aspect<1?75:60;cam.updateProjectionMatrix()}
+addEventListener('resize',resize);resize();
+scene.add(new T.HemisphereLight(0xdfeeff,0x3a4a2a,0.85));
+var sun=new T.DirectionalLight(0xfff1dc,1.0);sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);
+var sc=sun.shadow.camera;sc.left=-70;sc.right=70;sc.top=70;sc.bottom=-70;sc.near=1;sc.far=300;sun.shadow.bias=-0.0008;
+scene.add(sun);scene.add(sun.target);
+
+// Pista (mesma para todos na sala, pois é determinística)
+var pts=[];
+for(var k=0;k<24;k++){var a=k/24*Math.PI*2,r=1.5*(230+50*Math.sin(3*a)+25*Math.cos(5*a));pts.push(new T.Vector3(Math.cos(a)*r*1.3,0,Math.sin(a)*r))}
+var curve=new T.CatmullRomCurve3(pts,true,'centripetal');
+var L=curve.getLength(),ds=L/N;
+var P=[],TG=[],NR=[],ANG=[],VL=[],LIM=[];
+for(var i=0;i<N;i++){var u=i/N,p=curve.getPointAt(u),t=curve.getTangentAt(u);P.push(p);TG.push(t);NR.push(new T.Vector3(t.z,0,-t.x));ANG.push(Math.atan2(t.x,t.z))}
+for(i=0;i<N;i++){
+  var d=ANG[(i+1)%N]-ANG[i];while(d>Math.PI)d-=2*Math.PI;while(d<-Math.PI)d+=2*Math.PI;
+  VL.push(Math.min(72,Math.sqrt(AY/Math.max(Math.abs(d)/ds,1e-4))));
+}
+for(i=0;i<N;i++){var m=1e9;for(var q=-20;q<=20;q++){var vv=VL[(i+q+N)%N];if(vv<m)m=vv}LIM.push(m)}
+// Relevo: a altura da pista sobe e desce ao longo da volta
+var H=[];for(i=0;i<N;i++){var uu=i/N;H.push(3.8+2.8*Math.sin(uu*Math.PI*6)+0.6*Math.sin(uu*Math.PI*10+1))}
+
+function ribbon(xa,xb,y,mat,colorFn,vScale){
+  var pos=[],uv=[],col=[],idx=[];
+  for(var i=0;i<=N;i++){
+    var j=i%N,p=P[j],n=NR[j];
+    var a=p.clone().addScaledVector(n,xa),b=p.clone().addScaledVector(n,xb);
+    pos.push(a.x,H[j]+y,a.z,b.x,H[j]+y,b.z);
+    var v=i*ds*vScale;uv.push(0,v,1,v);
+    if(colorFn){var c=colorFn(i);col.push(c.r,c.g,c.b,c.r,c.g,c.b)}
+    if(i<N){var kk=i*2;idx.push(kk,kk+2,kk+1,kk+1,kk+2,kk+3)}
+  }
+  var g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));
+  g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  if(colorFn)g.setAttribute('color',new T.Float32BufferAttribute(col,3));
+  g.setIndex(idx);g.computeVertexNormals();
+  var mesh=new T.Mesh(g,mat);mesh.receiveShadow=true;scene.add(mesh);
+}
+// Taludes gramados nas laterais, descendo até o chão
+function terr(j,d){var e=W/2+KERB;if(d<=e)return H[j];var f=1-(d-e)/16;return f>0?H[j]*f:0}
+function slope(sd){
+  var pos=[],idx=[];
+  for(var i=0;i<=N;i++){
+    var j=i%N,p=P[j],n=NR[j];
+    var a=p.clone().addScaledVector(n,sd*(W/2+KERB-0.2)),b=p.clone().addScaledVector(n,sd*(W/2+KERB+16));
+    pos.push(a.x,H[j]-0.02,a.z,b.x,0,b.z);
+    if(i<N){var k2=i*2;idx.push(k2,k2+2,k2+1,k2+1,k2+2,k2+3)}
+  }
+  var g=new T.BufferGeometry();
+  g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setIndex(idx);g.computeVertexNormals();
+  var m=new T.Mesh(g,new T.MeshLambertMaterial({color:0x4a7c3f,side:T.DoubleSide}));m.receiveShadow=true;scene.add(m);
+}
+slope(1);slope(-1);
+var cv=document.createElement('canvas');cv.width=cv.height=256;
+var cx=cv.getContext('2d');cx.fillStyle='#4a4d52';cx.fillRect(0,0,256,256);
+for(var sn=0;sn<3000;sn++){var sh=Math.random()*60|0;cx.fillStyle='rgba('+(60+sh)+','+(60+sh)+','+(64+sh)+',0.6)';cx.fillRect(Math.random()*256,Math.random()*256,2,2)}
+var tex=new T.CanvasTexture(cv);tex.wrapS=tex.wrapT=T.RepeatWrapping;
+ribbon(-W/2,W/2,0,new T.MeshStandardMaterial({map:tex,roughness:0.92,side:T.DoubleSide}),null,0.25);
+var red=new T.Color(0xc0392b),wht=new T.Color(0xeeeeee);
+var kerbMat=new T.MeshStandardMaterial({vertexColors:true,roughness:0.7,side:T.DoubleSide});
+var zebra=function(i){return Math.floor(i/3)%2?red:wht};
+ribbon(W/2,W/2+KERB,0.03,kerbMat,zebra,1);ribbon(-W/2-KERB,-W/2,0.03,kerbMat,zebra,1);
+var lineMat=new T.MeshStandardMaterial({color:0xf4f1e8,roughness:0.6,side:T.DoubleSide});
+ribbon(W/2-0.4,W/2-0.2,0.035,lineMat,null,1);ribbon(-W/2+0.2,-W/2+0.4,0.035,lineMat,null,1);
+var grass=new T.Mesh(new T.PlaneGeometry(2000,2000),new T.MeshLambertMaterial({color:0x3f6b35}));
+grass.rotation.x=-Math.PI/2;grass.position.y=-0.05;grass.receiveShadow=true;scene.add(grass);
+var trunkM=new T.MeshLambertMaterial({color:0x5b4636}),leafM=new T.MeshLambertMaterial({color:0x2f5d2a});
+for(var t=0;t<110;t++){
+  var j=Math.floor(Math.random()*N),side=Math.random()<.5?-1:1,dist=(W/2+KERB+6+Math.random()*45)*side;
+  var px=P[j].x+NR[j].x*dist,pz=P[j].z+NR[j].z*dist,z2=0.8+Math.random()*0.8;
+  var tr=new T.Mesh(new T.CylinderGeometry(0.25,0.35,2.2,6),trunkM);tr.position.set(px,terr(j,Math.abs(dist))+1.1*z2,pz);tr.scale.setScalar(z2);tr.castShadow=true;scene.add(tr);
+  var lf=new T.Mesh(new T.ConeGeometry(2.4,6,7),leafM);lf.position.set(px,terr(j,Math.abs(dist))+4.8*z2,pz);lf.scale.setScalar(z2);lf.castShadow=true;scene.add(lf);
+}
+
+// Cenário: céu em degradê, colinas, nuvens e obstáculos
+var skyCv=document.createElement('canvas');skyCv.width=4;skyCv.height=256;
+var skyG=skyCv.getContext('2d'),skyGr=skyG.createLinearGradient(0,0,0,256);
+skyGr.addColorStop(0,'#2f6db5');skyGr.addColorStop(0.55,'#9fd3f2');skyGr.addColorStop(1,'#e8f4fb');
+skyG.fillStyle=skyGr;skyG.fillRect(0,0,4,256);
+var sky=new T.Mesh(new T.SphereGeometry(820,24,16),new T.MeshBasicMaterial({map:new T.CanvasTexture(skyCv),side:T.BackSide,fog:false}));
+scene.add(sky);
+var hillA=new T.MeshLambertMaterial({color:0x4d7a52,flatShading:true}),hillB=new T.MeshLambertMaterial({color:0x5f8f8a,flatShading:true});
+for(var h=0;h<26;h++){
+  var ha=h/26*Math.PI*2+Math.random()*0.2,hr=640+Math.random()*90,hs=40+Math.random()*50,hh=hs*(0.6+Math.random()*0.8);
+  var hill=new T.Mesh(new T.ConeGeometry(hs,hh,7),h%2?hillA:hillB);
+  hill.position.set(Math.cos(ha)*hr,hh/2-4,Math.sin(ha)*hr);scene.add(hill);
+}
+var cloudM=new T.MeshLambertMaterial({color:0xffffff});
+for(var cl=0;cl<14;cl++){
+  var cg=new T.Group();
+  for(var q=0;q<4;q++){var sp=new T.Mesh(new T.SphereGeometry(8+Math.random()*6,8,6),cloudM);sp.position.set((q-1.5)*8,Math.random()*2,Math.random()*4);cg.add(sp)}
+  var ca=Math.random()*Math.PI*2,cr=150+Math.random()*350;
+  cg.position.set(Math.cos(ca)*cr,70+Math.random()*30,Math.sin(ca)*cr);scene.add(cg);
+}
+var obstacles=[],coneM=new T.MeshStandardMaterial({color:0xff6a00,roughness:0.5}),wallM=new T.MeshStandardMaterial({color:0xdedede,roughness:0.8});
+for(var o=0;o<36;o++){
+  var os=Math.random()*L,ox=(Math.random()*2-1)*4.2,oi=idxAt(os),wall=o%3===0;
+  var om=wall?new T.Mesh(new T.BoxGeometry(2.4,0.9,0.7),wallM):new T.Mesh(new T.ConeGeometry(0.4,1,8),coneM);
+  om.position.set(P[oi].x+NR[oi].x*ox,H[oi]+(wall?0.45:0.5),P[oi].z+NR[oi].z*ox);
+  om.rotation.y=Math.atan2(TG[oi].x,TG[oi].z);om.castShadow=true;scene.add(om);
+  obstacles.push({s:os,x:ox,m:om,hit:false});
+}
+
+// Túneis: teto e paredes sobre trechos da pista
+var tunnelM=new T.MeshStandardMaterial({color:0x5a5f66,roughness:0.9}),tunnelLightM=new T.MeshStandardMaterial({color:0xfff3c4,emissive:0xfff3c4,emissiveIntensity:1});
+[[210,300],[760,840]].forEach(function(rg){
+  for(var k=rg[0];k<rg[1];k+=4){
+    var j=k%N,p=P[j],n=NR[j],t=TG[j],ang=Math.atan2(t.x,t.z),len=ds*4+0.3;
+    var roof=new T.Mesh(new T.BoxGeometry(W+3,0.6,len),tunnelM);roof.position.set(p.x,H[j]+7.3,p.z);roof.rotation.y=ang;roof.castShadow=true;scene.add(roof);
+    var lamp=new T.Mesh(new T.BoxGeometry(1.2,0.1,len*0.5),tunnelLightM);lamp.position.set(p.x,H[j]+6.9,p.z);lamp.rotation.y=ang;scene.add(lamp);
+    [-1,1].forEach(function(sd){
+      var wall=new T.Mesh(new T.BoxGeometry(0.8,7.3,len),tunnelM);
+      wall.position.set(p.x+n.x*sd*(W/2+1.2),H[j]+3.65,p.z+n.z*sd*(W/2+1.2));wall.rotation.y=ang;wall.castShadow=true;scene.add(wall);
+    });
+  }
+});
+
+// Casas, lojas e prédios em volta da pista
+var bodyCols=[0xe8dcc2,0xd9c3a5,0xb9d3c0,0xbcd0e6,0xf0c8b0,0xe2e2e2,0xc7b8a6,0xa9b9c9,0xd98c6e];
+var roofCols=[0x7a3b2e,0x5a4a3f,0x3d4a5c,0x8b4a3a];
+var awnCols=[0xd1495b,0x2a9d8f,0xf4a261,0x457b9d];
+var winDark=new T.MeshStandardMaterial({color:0x26384a,metalness:0.4,roughness:0.15}),winLit=new T.MeshStandardMaterial({color:0xffd27a,emissive:0xffb347,emissiveIntensity:0.7,roughness:0.3});
+var doorM=new T.MeshStandardMaterial({color:0x3b2a20,roughness:0.7});
+var winGeo=new T.BoxGeometry(0.15,1.1,1.1),wmat=new T.Matrix4(),qz=new T.Quaternion(),one=new T.Vector3(1,1,1);
+function bm(c){return new T.MeshStandardMaterial({color:c,roughness:0.8})}
+function gableRoof(w,h,l){
+  var g=new T.BufferGeometry();
+  var v=[-w/2,0,-l/2, 0,h,-l/2, w/2,0,-l/2,  -w/2,0,l/2, w/2,0,l/2, 0,h,l/2,
+         -w/2,0,-l/2, -w/2,0,l/2, 0,h,l/2,  -w/2,0,-l/2, 0,h,l/2, 0,h,-l/2,
+          w/2,0,-l/2, 0,h,-l/2, 0,h,l/2,    w/2,0,-l/2, 0,h,l/2, w/2,0,l/2];
+  g.setAttribute('position',new T.Float32BufferAttribute(v,3));g.computeVertexNormals();return g;
+}
+function makeBuilding(bj,sd,dist){
+  var g=new T.Group(),p=P[bj],t=TG[bj],n=NR[bj];
+  g.position.set(p.x+n.x*dist*sd,terr(bj,dist),p.z+n.z*dist*sd);
+  g.rotation.y=Math.atan2(t.x,t.z);
+  var body=bodyCols[Math.floor(Math.random()*bodyCols.length)],wins=[],bw,bh,bl,fx,kind=Math.random();
+  function mesh(geo,mat,x,y,z,shadow){var m=new T.Mesh(geo,mat);m.position.set(x,y,z);m.castShadow=shadow!==false;m.receiveShadow=true;g.add(m);return m}
+  function windows(ys,step){
+    for(var yi=0;yi<ys.length;yi++){
+      for(var z=-bl/2+1.4;z<=bl/2-1.3;z+=step){wins.push({x:fx-sd*0.03,y:ys[yi],z:z,lit:Math.random()<0.3})}
+    }
+  }
+  if(kind<0.4){
+    // Casa com telhado de duas águas
+    bw=7+Math.random()*2;bl=8+Math.random()*3;bh=4.5;fx=-sd*(bw/2);
+    mesh(new T.BoxGeometry(bw,bh,bl),bm(body),0,bh/2,0);
+    var rh=2.5+Math.random()*1.2;
+    mesh(gableRoof(bw+0.6,rh,bl+0.6),new T.MeshStandardMaterial({color:roofCols[Math.floor(Math.random()*roofCols.length)],roughness:0.7,side:T.DoubleSide}),0,bh,0);
+    mesh(new T.BoxGeometry(0.8,2.4,0.8),bm(0x8a6f5e),sd*bw*0.25,bh+rh*0.6,-bl*0.2);
+    mesh(new T.BoxGeometry(0.2,2.1,1.0),doorM,fx-sd*0.05,1.05,bl*0.2,false);
+    windows([2.3],2.6);
+  } else if(kind<0.7){
+    // Loja com fachada, toldo e andar de cima
+    bw=10+Math.random()*4;bl=11+Math.random()*5;bh=8+Math.random()*2;fx=-sd*(bw/2);
+    mesh(new T.BoxGeometry(bw,bh,bl),bm(body),0,bh/2,0);
+    mesh(new T.BoxGeometry(bw+0.4,0.5,bl+0.4),bm(0xdedad0),0,bh+0.25,0);
+    mesh(new T.BoxGeometry(0.9,0.35,bl*0.9),new T.MeshStandardMaterial({color:awnCols[Math.floor(Math.random()*awnCols.length)],roughness:0.6}),fx-sd*0.45,3.8,0);
+    mesh(new T.BoxGeometry(0.2,2.2,bl*0.8),winDark,fx-sd*0.02,1.5,0,false);
+    windows([5.2],2.4);
+  } else {
+    // Prédio alto com recuo no topo e antena
+    bw=9+Math.random()*3;bl=10+Math.random()*4;bh=20+Math.random()*22;fx=-sd*(bw/2);
+    mesh(new T.BoxGeometry(bw,bh,bl),bm(body),0,bh/2,0);
+    mesh(new T.BoxGeometry(bw*0.7,4,bl*0.7),bm(0x6f7b88),0,bh+2,0);
+    if(Math.random()<0.4)mesh(new T.CylinderGeometry(0.08,0.08,6,6),bm(0x555555),0,bh+7,0);
+    var ys=[];for(var fy=2.6;fy<bh-1.2;fy+=3){ys.push(fy)}
+    windows(ys,2.3);
+  }
+  var dk=wins.filter(function(w){return !w.lit}),lt=wins.filter(function(w){return w.lit});
+  [[dk,winDark],[lt,winLit]].forEach(function(pair){
+    if(!pair[0].length)return;
+    var im=new T.InstancedMesh(winGeo,pair[1],pair[0].length);
+    pair[0].forEach(function(w,i){wmat.compose(new T.Vector3(w.x,w.y,w.z),qz,one);im.setMatrixAt(i,wmat)});
+    g.add(im);
+  });
+  return g;
+}
+for(var bi=0;bi<60;bi++){
+  var bj=Math.floor(Math.random()*N),bsd=Math.random()<.5?-1:1,bdist=W/2+KERB+12+Math.random()*40;
+  scene.add(makeBuilding(bj,bsd,bdist));
+}
+
+// Arquibancadas com torcida
+var crowdMats=[0xe63946,0x1d3557,0xf1faee,0xffb703,0x2a9d8f,0x8e44ad,0xffffff].map(function(c){return new T.MeshLambertMaterial({color:c})});
+var personGeo=new T.BoxGeometry(0.5,0.9,0.5),standM=new T.MeshStandardMaterial({color:0x9ca3af,roughness:0.7});
+[{s:600,side:1},{s:360,side:-1},{s:1000,side:1}].forEach(function(sd){
+  var g=new T.Group(),p=P[sd.s],t=TG[sd.s],n=NR[sd.s],off=(W/2+KERB+4)*sd.side;
+  g.position.set(p.x+n.x*off,terr(sd.s,Math.abs(off)),p.z+n.z*off);
+  g.rotation.y=Math.atan2(t.x,t.z);
+  for(var r=0;r<6;r++){
+    var rowX=sd.side*r*1.1,topY=0.5+r*0.6;
+    var step=new T.Mesh(new T.BoxGeometry(1.1,topY,24),standM);
+    step.position.set(rowX,topY/2,0);step.castShadow=true;g.add(step);
+    for(var pn=0;pn<34;pn++){
+      var pe=new T.Mesh(personGeo,crowdMats[Math.floor(Math.random()*crowdMats.length)]);
+      pe.position.set(rowX+(Math.random()-0.5)*0.6,topY+0.45,(Math.random()-0.5)*22);
+      g.add(pe);
+    }
+  }
+  scene.add(g);
+});
+
+// Carros
+var tireM=new T.MeshStandardMaterial({color:0x151515,roughness:0.9}),rimM=new T.MeshStandardMaterial({color:0xc4cad2,metalness:0.8,roughness:0.28});
+var glassM=new T.MeshStandardMaterial({color:0x0f1820,metalness:0.2,roughness:0.08}),darkM=new T.MeshStandardMaterial({color:0x1a1a1a,roughness:0.6});
+var headM=new T.MeshStandardMaterial({color:0xffffee,emissive:0xffffcc,emissiveIntensity:0.9}),tailM=new T.MeshStandardMaterial({color:0x660000,emissive:0xff2020,emissiveIntensity:0.8});
+function makeCar(color){
+  var car=new T.Group();scene.add(car);
+  var bodyM=new T.MeshStandardMaterial({color:color,metalness:0.45,roughness:0.32});
+  function box(w,h,d,mat,x,y,z){var m=new T.Mesh(new T.BoxGeometry(w,h,d),mat);m.position.set(x,y,z);m.castShadow=true;car.add(m)}
+  box(1.9,0.55,4.3,bodyM,0,0.6,0);box(1.62,0.5,2.1,glassM,0,1.12,0.2);box(1.55,0.08,1.9,bodyM,0,1.42,0.2);
+  box(1.85,0.12,1.4,bodyM,0,0.92,-1.3);box(1.85,0.12,1.0,bodyM,0,0.9,1.7);
+  box(1.9,0.3,0.15,darkM,0,0.42,-2.15);box(1.9,0.3,0.15,darkM,0,0.42,2.15);
+  box(0.42,0.12,0.06,headM,-0.62,0.82,-2.17);box(0.42,0.12,0.06,headM,0.62,0.82,-2.17);
+  box(0.42,0.12,0.06,tailM,-0.62,0.8,2.17);box(0.42,0.12,0.06,tailM,0.62,0.8,2.17);
+  var wheels=[],front=[];
+  [[-0.92,-1.35],[0.92,-1.35],[-0.92,1.35],[0.92,1.35]].forEach(function(c){
+    var w=new T.Group();w.position.set(c[0],0.36,c[1]);car.add(w);
+    var spin=new T.Group();w.add(spin);
+    var tire=new T.Mesh(new T.CylinderGeometry(0.36,0.36,0.28,14),tireM);tire.rotation.z=Math.PI/2;spin.add(tire);
+    var rim=new T.Mesh(new T.CylinderGeometry(0.2,0.2,0.3,10),rimM);rim.rotation.z=Math.PI/2;spin.add(rim);
+    wheels.push(spin);if(c[1]<0)front.push(w);
+  });
+  return {g:car,wheels:wheels,front:front};
+}
+
+function idxAt(pos){return Math.floor((((pos%L)+L)%L)/L*N)%N}
+function place(c){
+  var k=idxAt(c.s),p=P[k],n=NR[k],f=TG[k];
+  c.g.position.set(p.x+n.x*c.x,H[k],p.z+n.z*c.x);
+  c.g.rotation.order='YXZ';
+  c.g.rotation.x=Math.atan((H[(k+1)%N]-H[(k-1+N)%N])/(2*ds));
+  c.g.rotation.y=Math.atan2(-f.x,-f.z)-c.steer*0.1*Math.min(1,c.v/20);
+  c.front.forEach(function(w){w.rotation.y=c.steer*0.45});
+}
+function spinWheels(c,dt){c.wheels.forEach(function(w){w.rotation.x+=c.v*dt/0.36})}
+
+// Estado local
+var colors=[0x8b1e1e,0x1e4f8b,0xe0b400,0x2e8b57,0x6a3d9a,0xe07020,0xeeeeee,0x222222];
+var myColor=colors[Math.floor(Math.random()*colors.length)];
+var me=makeCar(myColor);
+var player={s:0,x:0,v:0,steer:0,lap:0,fin:null,g:me.g,front:me.front,wheels:me.wheels};
+var running=false,elapsed=0,best=null,raceStart=0;
+try{var sb=localStorage.getItem('corrida-sala-best');if(sb)best=parseFloat(sb)}catch(e){}
+var keys={L:0,R:0,G:0,B:0};
+
+// UI
+var $=function(id){return document.getElementById(id)};
+var hudSpeed=$('speed'),roomEl=$('room'),posEl=$('pos'),lapEl=$('lap'),timeEl=$('time'),
+    over=$('over'),titleEl=$('t'),msgEl=$('m'),resEl=$('res'),goBtn=$('go'),
+    lobby=$('lobby'),codeIn=$('code'),errEl=$('err'),joinBtn=$('join'),createBtn=$('create');
+function fmt(t){var mm=Math.floor(t/60),ss=(t%60).toFixed(2);return mm+':'+(ss.length<5?'0'+ss:ss)}
+
+// Multiplayer direto entre celulares (PeerJS). Um jogador cria a sala e os outros entram com o código.
+var P2P_PREFIX='corrida3d-';
+function p2pHost(code){
+  return new Promise(function(resolve,reject){
+    var peer=new Peer(P2P_PREFIX+code),conns=[],pres={},mine={},peersH=[],last=[],done=false;
+    function build(me){
+      var list=[{peer:peer.id,presence:mine}];
+      conns.forEach(function(c){if(c.open)list.push({peer:c.peer,presence:pres[c.peer]||{}})});
+      return list.map(function(x){return {peer:x.peer,sameTab:x.peer===me,presence:x.presence}});
+    }
+    function push(){
+      last=build(peer.id);
+      peersH.forEach(function(h){h({peers:last})});
+      conns.forEach(function(c){if(c.open)c.send({t:'peers',peers:build(c.peer)})});
+    }
+    peer.on('open',function(){
+      done=true;
+      resolve({
+        presence:function(patch){for(var k in patch)mine[k]=patch[k];push();return Promise.resolve()},
+        onPeers:function(h){peersH.push(h);if(last.length)h({peers:last});return function(){}},
+        onConnection:function(h){h(true);return function(){}},
+        leave:function(){peer.destroy();return Promise.resolve()}
+      });
+    });
+    peer.on('connection',function(c){
+      conns.push(c);
+      c.on('open',function(){push()});
+      c.on('data',function(d){if(d&&d.t==='pres'){pres[c.peer]=d.data;push()}});
+      c.on('close',function(){conns=conns.filter(function(x){return x!==c});delete pres[c.peer];push()});
+    });
+    peer.on('error',function(e){if(!done){done=true;reject(e)}});
+  });
+}
+function p2pJoin(code){
+  return new Promise(function(resolve,reject){
+    var peer=new Peer(),mine={},peersH=[],connH=[],last=[],conn=null,done=false;
+    peer.on('open',function(){
+      conn=peer.connect(P2P_PREFIX+code);
+      conn.on('open',function(){
+        conn.send({t:'pres',data:mine});
+        done=true;
+        resolve({
+          presence:function(patch){for(var k in patch)mine[k]=patch[k];if(conn.open)conn.send({t:'pres',data:mine});return Promise.resolve()},
+          onPeers:function(h){peersH.push(h);if(last.length)h({peers:last});return function(){}},
+          onConnection:function(h){connH.push(h);h(conn.open);return function(){}},
+          leave:function(){peer.destroy();return Promise.resolve()}
+        });
+      });
+      conn.on('data',function(m){if(m&&m.t==='peers'){last=m.peers;peersH.forEach(function(h){h({peers:last})})}});
+      conn.on('close',function(){connH.forEach(function(h){h(false)})});
+    });
+    peer.on('error',function(e){if(!done){done=true;reject(e)}});
+  });
+}
+
+// Sala
+var room=null,ghosts={},roomCode='',unsubPeers=null,unsubConn=null,lastSend=0;
+function randomCode(){var s='';for(var i=0;i<4;i++)s+=CHARS[Math.floor(Math.random()*CHARS.length)];return s}
+function setErr(msg){errEl.textContent=msg}
+
+var hostMode=false;
+async function enter(code){
+  setErr('');
+  code=(code||'').toUpperCase().replace(/[^A-Z0-9]/g,'');
+  if(code.length<4){setErr('Digite o código de 4 letras ou números.');return}
+  setErr(hostMode?'Criando sala...':'Entrando na sala...');
+  try{
+    room=hostMode?await p2pHost(code):await p2pJoin(code);
+  }catch(e){
+    setErr(hostMode?'Não consegui criar a sala. Tente de novo.':'Sala não encontrada. Confira o código e se o amigo já criou a sala.');
+    return;
+  }
+  setErr('');
+  roomCode=code;roomEl.textContent=code;
+  lobby.classList.add('hide');
+  msgEl.textContent=hostMode?'Sala '+code+' criada. Mande o código para seus amigos e largue quando todos entrarem.':'Você entrou na sala '+code+'. Quando estiver pronto, largue.';
+  goBtn.classList.remove('hide');
+  goBtn.textContent='Largar';
+  unsubPeers=room.onPeers(syncGhosts,function(){setErr('A conexão com a sala caiu.')});
+  unsubConn=room.onConnection(function(c){setErr(c?'':'Conexão perdida. Tente entrar de novo.')});
+}
+
+function syncGhosts(change){
+  var seen={};
+  change.peers.forEach(function(p){
+    if(p.sameTab)return;
+    seen[p.peer]=true;
+    var pr=p.presence||{};
+    if(!ghosts[p.peer]){
+      var gc=makeCar(typeof pr.c==='number'?pr.c:0x888888);
+      ghosts[p.peer]={car:gc,st:{s:0,x:0,v:0,steer:0,wheels:gc.wheels,front:gc.front,g:gc.g}};
+    }
+    var gs=ghosts[p.peer].st;
+    gs.target=pr;
+  });
+  Object.keys(ghosts).forEach(function(id){
+    if(!seen[id]){scene.remove(ghosts[id].car.g);delete ghosts[id]}
+  });
+  renderBoard();
+}
+
+function renderBoard(){
+  var rows=[{n:'Você',p:player.s,me:true,fin:player.fin}];
+  Object.keys(ghosts).forEach(function(id){
+    var g=ghosts[id];
+    rows.push({n:g.st.target&&g.st.target.n?String(g.st.target.n).slice(0,12):'Piloto',p:g.st.s,me:false,fin:g.st.target?g.st.target.fin:null});
+  });
+  bots.forEach(function(b,i){rows.push({n:'Bot '+(i+1),p:b.s,me:false,fin:b.fin})});
+  rows.sort(function(a,b){return b.p-a.p});
+  posEl.textContent=(rows.findIndex(function(r){return r.me})+1)+'/'+rows.length;
+}
+
+function sendPresence(){
+  if(!room)return;
+  var now=performance.now();
+  if(now-lastSend<90)return;
+  lastSend=now;
+  room.presence({n:getNick(),c:myColor,s:Math.round(player.s*10)/10,x:Math.round(player.x*100)/100,v:Math.round(player.v*10)/10,
+    st:Math.round(player.steer*100)/100,fin:player.fin===null?null:Math.round(player.fin*100)/100});
+}
+function getNick(){return 'Piloto'+(roomCode?roomCode.slice(0,2):'')}
+
+// Controles
+function hold(id,key){
+  var bt=$(id);
+  function down(e){e.preventDefault();keys[key]=1;bt.classList.add('on')}
+  function up(e){e.preventDefault();keys[key]=0;bt.classList.remove('on')}
+  bt.addEventListener('pointerdown',down);bt.addEventListener('pointerup',up);
+  bt.addEventListener('pointercancel',up);bt.addEventListener('pointerleave',up);
+}
+hold('L','L');hold('R','R');hold('G','G');hold('B','B');
+var keyMap={ArrowLeft:'L',a:'L',ArrowRight:'R',d:'R',ArrowUp:'G',w:'G',ArrowDown:'B',s:'B'};
+addEventListener('keydown',function(e){
+  var kk=keyMap[e.key];
+  if(kk){keys[kk]=1;e.preventDefault()}
+  else if((e.key==='Enter'||e.key===' ')&&!running&&over.style.display!=='none'&&goBtn.offsetParent!==null){e.preventDefault();start()}
+});
+addEventListener('keyup',function(e){var kk=keyMap[e.key];if(kk)keys[kk]=0});
+
+function start(){
+  player.s=0;player.x=0;player.v=0;player.steer=0;player.lap=0;player.fin=null;
+  elapsed=0;raceStart=0;running=true;over.style.display='none';
+  clearBots();
+  obstacles.forEach(function(ob){ob.hit=false;ob.m.visible=true});
+  if(Object.keys(ghosts).length===0)spawnBots(5);
+}
+
+var bots=[];
+function spawnBots(n){
+  for(var b=0;b<n;b++){
+    var bc=makeCar(colors[(b+3)%colors.length]);
+    bots.push({g:bc.g,wheels:bc.wheels,front:bc.front,s:-(b+1)*10,x:(b%2?3:-3),v:0,steer:0,max:58+Math.random()*12,line:(Math.random()*2-1)*3,fin:null});
+  }
+}
+function clearBots(){bots.forEach(function(b){scene.remove(b.g)});bots=[]}
+function stepBots(dt){
+  bots.forEach(function(b){
+    if(b.fin===null){
+      var k=idxAt(b.s),target=Math.min(LIM[k]*0.96,b.max);
+      if(b.v<target)b.v+=Math.min(target-b.v,5*dt);else b.v-=Math.min(b.v-target,10*dt);
+      b.s+=b.v*dt;
+      var dx=b.line*Math.sin(b.s*0.02)-b.x;
+      b.steer+=(Math.sign(dx)*Math.min(1,Math.abs(dx)/2)-b.steer)*Math.min(1,dt*4);
+      b.x+=Math.max(-2*dt,Math.min(2*dt,dx));
+      b.x+=(b.bx||0)*dt;b.bx=(b.bx||0)*Math.max(0,1-dt*5);
+      if(b.s>=LAPS*L)b.fin=elapsed;
+    }
+    place(b);spinWheels(b,dt);
+  });
+}
+
+function hitObstacles(c){
+  obstacles.forEach(function(ob){
+    if(ob.hit)return;
+    var d=c.s-ob.s;d=((d%L)+L)%L;if(d>L/2)d-=L;
+    if(Math.abs(d)<2.2&&Math.abs(c.x-ob.x)<1.6){ob.hit=true;ob.m.visible=false;c.v*=0.45}
+  });
+}
+function carHit(a,b){
+  var ds=a.s-b.s;ds=((ds%L)+L)%L;if(ds>L/2)ds-=L;
+  if(Math.abs(ds)>4.5)return;
+  var dx=a.x-b.x;if(Math.abs(dx)>2.1)return;
+  var ov=2.1-Math.abs(dx),sg=dx>=0?1:-1;
+  if(b.ghost){a.x+=sg*ov;a.bx=(a.bx||0)+sg*4}else{a.x+=sg*ov*0.5;b.x-=sg*ov*0.5;a.bx=(a.bx||0)+sg*4;b.bx=(b.bx||0)-sg*4}
+  a.x=Math.max(-GRASS,Math.min(GRASS,a.x));b.x=Math.max(-GRASS,Math.min(GRASS,b.x));
+  var rear=ds>0?b:a,front=ds>0?a:b;
+  a.v*=0.55;b.v*=0.55;rear.v*=0.8;
+}
+function solveCollisions(){
+  var gs=Object.keys(ghosts).map(function(id){var st=ghosts[id].st;st.ghost=true;return st});
+  var all=[player].concat(bots,gs);
+  all.forEach(function(c){if(!c.ghost)hitObstacles(c)});
+  for(var i=0;i<all.length;i++)for(var j=i+1;j<all.length;j++){
+    var a=all[i],b=all[j];
+    if(a.ghost&&b.ghost)continue;
+    if(a.ghost){var tmp=a;a=b;b=tmp}
+    carHit(a,b);
+  }
+}
+
+function endRace(){
+  running=false;
+  if(best===null||player.fin<best){best=player.fin;try{localStorage.setItem('corrida-sala-best',String(best))}catch(e){}}
+  var rows=[{n:'Você',t:player.fin}];
+  Object.keys(ghosts).forEach(function(id){var pr=ghosts[id].st.target||{};rows.push({n:'Piloto',t:pr.fin==null?null:pr.fin})});
+  bots.forEach(function(b,i){rows.push({n:'Bot '+(i+1),t:b.fin})});
+  rows.sort(function(a,b){if(a.t==null)return 1;if(b.t==null)return -1;return a.t-b.t});
+  titleEl.textContent='Corrida encerrada';
+  msgEl.textContent='Seu tempo: '+fmt(player.fin)+'. Melhor corrida: '+fmt(best);
+  resEl.innerHTML='';
+  rows.forEach(function(r,i){var d=document.createElement('div');d.textContent=(i+1)+'º '+r.n+' — '+(r.t==null?'não terminou':fmt(r.t));resEl.appendChild(d)});
+  goBtn.textContent='Correr de novo';
+  goBtn.classList.remove('hide');
+  over.style.display='flex';
+}
+
+// Minimapa: pista vista de cima, com você, os bots e os amigos
+var mini=document.getElementById('mini'),mg=mini.getContext('2d');
+var MW=240,MH=240,mbx0=1e9,mbx1=-1e9,mbz0=1e9,mbz1=-1e9;
+P.forEach(function(q){mbx0=Math.min(mbx0,q.x);mbx1=Math.max(mbx1,q.x);mbz0=Math.min(mbz0,q.z);mbz1=Math.max(mbz1,q.z)});
+var mpad=18,msc=Math.min((MW-2*mpad)/(mbx1-mbx0),(MH-2*mpad)/(mbz1-mbz0));
+function mapXY(q){return [mpad+(q.x-mbx0)*msc,mpad+(q.z-mbz0)*msc]}
+var trackPath=new Path2D();
+P.forEach(function(q,i){var xy=mapXY(q);if(i)trackPath.lineTo(xy[0],xy[1]);else trackPath.moveTo(xy[0],xy[1])});
+trackPath.closePath();
+function dotAt(sv,xv){var k=idxAt(sv),q=P[k],n=NR[k];return mapXY({x:q.x+n.x*xv,z:q.z+n.z*xv})}
+function drawMini(){
+  mg.clearRect(0,0,MW,MH);
+  mg.lineJoin='round';
+  mg.strokeStyle='#4a4d52';mg.lineWidth=Math.max(3,W*msc);mg.stroke(trackPath);
+  mg.strokeStyle='#e9ecef';mg.lineWidth=1.5;mg.stroke(trackPath);
+  function dot(xy,color,r,ring){
+    mg.beginPath();mg.arc(xy[0],xy[1],r,0,Math.PI*2);mg.fillStyle=color;mg.fill();
+    if(ring){mg.lineWidth=2;mg.strokeStyle='#ffffff';mg.stroke()}
+  }
+  bots.forEach(function(b){dot(dotAt(b.s,b.x),'#f4a261',4.5,false)});
+  Object.keys(ghosts).forEach(function(id){
+    var gh=ghosts[id],pr=gh.st.target||{},c=typeof pr.c==='number'?pr.c:0x8ecae6;
+    dot(dotAt(gh.st.s,gh.st.x),'#'+c.toString(16).padStart(6,'0'),5,false);
+  });
+  dot(dotAt(player.s,player.x),'#e63946',6,true);
+}
+function step(dt){
+  if(running){
+    elapsed+=dt;
+    var tgt=keys.L-keys.R;
+    player.steer+=(tgt-player.steer)*Math.min(1,dt*6);
+    var k=idxAt(player.s);
+    var acc=keys.G*9*(1-player.v/72);
+    if(keys.B&&player.v>0)acc-=12;
+    acc-=0.0006*player.v*player.v+0.02*player.v;
+    player.v=Math.max(0,player.v+acc*dt);
+    if(player.v>LIM[k])player.v-=(player.v-LIM[k])*Math.min(1,dt*1.8);
+    player.s+=player.v*dt;
+    player.x+=player.steer*Math.min(player.v,40)*0.32*dt;
+    player.x+=(player.bx||0)*dt;player.bx=(player.bx||0)*Math.max(0,1-dt*5);
+    if(Math.abs(player.x)>W/2)player.v*=Math.max(0,1-dt*0.9);
+    if(Math.abs(player.x)>GRASS){player.x=Math.sign(player.x)*GRASS;player.v*=Math.max(0,1-dt*2.5)}
+    if(player.s>=LAPS*L&&player.fin===null){player.fin=elapsed;sendPresence();endRace()}
+    player.lap=Math.min(LAPS,Math.floor(player.s/L)+1);
+  }
+  place(player);
+  spinWheels(player,dt);
+  Object.keys(ghosts).forEach(function(id){
+    var gh=ghosts[id],st=gh.st,pr=st.target;
+    if(pr){
+      var tx=typeof pr.s==='number'?pr.s:st.s,tv=typeof pr.x==='number'?pr.x:st.x;
+      st.s+=(tx-st.s)*Math.min(1,dt*8);st.x+=(tv-st.x)*Math.min(1,dt*8);
+      st.v=typeof pr.v==='number'?pr.v:0;st.steer=typeof pr.st==='number'?pr.st:0;
+    }
+    place(st);spinWheels(st,dt);
+  });
+  stepBots(running?dt:0);
+  if(running)solveCollisions();
+  sendPresence();
+  var f=TG[idxAt(player.s)];
+  var camT=new T.Vector3(me.g.position.x-f.x*9,me.g.position.y+3.2,me.g.position.z-f.z*9);
+  cam.position.lerp(camT,Math.min(1,dt*8));
+  cam.lookAt(me.g.position.x+f.x*6,me.g.position.y+1.2,me.g.position.z+f.z*6);
+  sun.position.set(me.g.position.x-40,90,me.g.position.z+30);
+  sun.target.position.copy(me.g.position);sun.target.updateMatrixWorld();
+  hudSpeed.innerHTML=Math.round(player.v*3.6)+' <small>km/h</small>';
+  lapEl.textContent=player.lap;
+  timeEl.textContent=fmt(elapsed);
+  if(room)renderBoardFrame();
+}
+var boardT=0;
+function renderBoardFrame(){boardT++;if(boardT%30===0)renderBoard()}
+
+// Botões
+joinBtn.addEventListener('click',function(){hostMode=false;enter(codeIn.value)});
+codeIn.addEventListener('keydown',function(e){if(e.key==='Enter'){hostMode=false;enter(codeIn.value)}});
+createBtn.addEventListener('click',function(){hostMode=true;var c=randomCode();codeIn.value=c;enter(c)});
+goBtn.addEventListener('click',start);
+
+// Posição inicial
+place(player);
+// Menu inicial: criar ou entrar numa sala, ou jogar sozinho com bots
+msgEl.textContent='Crie uma sala ou entre com o código de um amigo. Ou jogue sozinho com bots.';
+goBtn.classList.remove('hide');
+goBtn.textContent='Jogar com bots';
+cam.position.set(me.g.position.x,3.2,me.g.position.z+9);cam.lookAt(0,1.2,-6);
+
+var last=performance.now();
+function loop(now){
+  var dt=Math.min(0.05,(now-last)/1000);last=now;
+  step(dt);drawMini();renderer.render(scene,cam);requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+})();
+</script>
+<script>
+if('serviceWorker' in navigator){addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){})})}
+</script>
+</body>
+</html>
